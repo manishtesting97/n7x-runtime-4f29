@@ -1,0 +1,85 @@
+name: Hosted runtime
+run-name: Runtime job ${{ inputs.job }}
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Opaque job identifier
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: approved-runtime
+  cancel-in-progress: false
+jobs:
+  runtime:
+    name: Hosted runtime
+    if: >-
+      github.event.repository.private == false &&
+      github.repository_id == vars.RUNTIME_REPO_ID &&
+      github.ref_protected == true &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.sha == vars.RUNTIME_APPROVED_SHA &&
+      vars.RUNTIME_ENABLED == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: approved-runtime
+    steps:
+      - name: Validate request
+        env:
+          JOB_ID: ${{ inputs.job }}
+          CORE_OWNER: ${{ secrets.CORE_OWNER }}
+          CORE_REPOSITORY: ${{ secrets.CORE_REPOSITORY }}
+        run: |
+          [[ "$JOB_ID" =~ ^[a-f0-9]{16}$ ]]
+          [[ "$CORE_OWNER" =~ ^[a-zA-Z0-9-]+$ && "$CORE_REPOSITORY" =~ ^[a-zA-Z0-9_.-]+$ ]]
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+      - name: Authorize approved job
+        id: app
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859
+        with:
+          client-id: ${{ secrets.CORE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CORE_APP_PRIVATE_KEY }}
+          owner: ${{ secrets.CORE_OWNER }}
+          repositories: ${{ secrets.CORE_REPOSITORY }}
+          permission-contents: write
+      - name: Execute approved job and deliver result
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CORE_OWNER: ${{ secrets.CORE_OWNER }}
+          CORE_REPOSITORY: ${{ secrets.CORE_REPOSITORY }}
+          CORE_ID: ${{ secrets.CORE_ID }}
+          CORE_SHA: ${{ secrets.CORE_SHA }}
+          CORE_ENTRY: ${{ secrets.CORE_ENTRY }}
+          JOB_ID: ${{ inputs.job }}
+        run: |
+          umask 077
+          if (
+            set -euo pipefail
+            [[ "$CORE_OWNER" =~ ^[a-zA-Z0-9-]+$ && "$CORE_REPOSITORY" =~ ^[a-zA-Z0-9_.-]+$ ]]
+            [[ "$CORE_SHA" =~ ^[a-f0-9]{40}$ && "$CORE_ID" =~ ^[0-9]+$ ]]
+            [[ "$CORE_ENTRY" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$ ]]
+            slug="$CORE_OWNER/$CORE_REPOSITORY"
+            metadata="$(gh api "repos/$slug")"
+            jq -e --arg id "$CORE_ID" '.private == true and .visibility == "private" and (.id|tostring) == $id' <<<"$metadata"
+            branch="$(jq -er .default_branch <<<"$metadata" | jq -sRr 'rtrimstr("\n")|@uri')"
+            gh api "repos/$slug/branches/$branch" |
+              jq -e --arg sha "$CORE_SHA" '.protected == true and .commit.sha == $sha'
+            work="$(mktemp -d "$RUNNER_TEMP/core-XXXXXXXX")"
+            trap 'rm -rf -- "$work"' EXIT
+            cd "$work"
+            git init --quiet
+            auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -c "http.https://github.com/.extraheader=Authorization: Basic $auth" -c http.followRedirects=false \
+              fetch --quiet --depth=1 "https://github.com/$slug.git" "$CORE_SHA"
+            git checkout --quiet --detach FETCH_HEAD
+            [[ "$(git rev-parse HEAD)" == "$CORE_SHA" ]]
+            python3 -m "$CORE_ENTRY" "$JOB_ID" "$GITHUB_RUN_ID"
+          ) </dev/null >/dev/null 2>&1; then
+            echo "Job succeeded."
+          else
+            echo "Job failed."
+            exit 1
+          fi
