@@ -28,10 +28,12 @@ jobs:
       - name: Validate request
         env:
           JOB_ID: ${{ inputs.job }}
+          CORE_APP_ID: ${{ secrets.CORE_APP_ID }}
           CORE_OWNER: ${{ secrets.CORE_OWNER }}
           CORE_REPOSITORY: ${{ secrets.CORE_REPOSITORY }}
         run: |
           [[ "$JOB_ID" =~ ^[a-f0-9]{16}$ ]]
+          [[ "$CORE_APP_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$CORE_OWNER" =~ ^[a-zA-Z0-9-]+$ && "$CORE_REPOSITORY" =~ ^[a-zA-Z0-9_.-]+$ ]]
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -40,7 +42,7 @@ jobs:
         id: app
         uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859
         with:
-          client-id: ${{ secrets.CORE_APP_CLIENT_ID }}
+          app-id: ${{ secrets.CORE_APP_ID }}
           private-key: ${{ secrets.CORE_APP_PRIVATE_KEY }}
           owner: ${{ secrets.CORE_OWNER }}
           repositories: ${{ secrets.CORE_REPOSITORY }}
